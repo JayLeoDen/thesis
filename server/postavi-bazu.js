@@ -6,7 +6,7 @@ if (!baza) {
   process.exitCode = 1;
 } else {
   try {
-    for (var naziv of ['shema.sql', 'uloge.sql']) {
+    for (var naziv of ['shema.sql', 'uloge.sql', 'nadogradnja.sql']) {
       var skripta = await readFile(new URL(naziv, import.meta.url), 'utf8');
       for (var naredba of skripta.split(';').map(function (dio) { return dio.trim(); }).filter(Boolean)) {
         await baza.query(naredba);

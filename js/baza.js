@@ -71,6 +71,8 @@ function pratiPlanove(korisnikId, prikazi, greska) {
 function noviId() { return crypto.randomUUID(); }
 function spremi(korisnikId, id, plan) { return zahtjev('planovi/' + id, 'PUT', plan, korisnikId); }
 function dovrsi(korisnikId, id, indeks) { return zahtjev('planovi/' + id + '/koraci/' + indeks, 'PATCH', null, korisnikId); }
+function ponovi(korisnikId, id, indeks, zapamceno) { return zahtjev('planovi/' + id + '/koraci/' + indeks + '/ponavljanje', 'POST', { zapamceno: zapamceno }, korisnikId); }
+function dodajVrijeme(korisnikId, id, sekunde) { return zahtjev('planovi/' + id + '/vrijeme', 'POST', { sekunde: sekunde }, korisnikId); }
 function ukloni(korisnikId, id) { return zahtjev('planovi/' + id, 'DELETE', null, korisnikId); }
 
-export { zahtjev, trenutniRacun, prijavi, registriraj, odjavi, posaljiObnovu, postaviLozinku, pratiPlanove, noviId, spremi, dovrsi, ukloni };
+export { zahtjev, trenutniRacun, prijavi, registriraj, odjavi, posaljiObnovu, postaviLozinku, pratiPlanove, noviId, spremi, dovrsi, ponovi, dodajVrijeme, ukloni };

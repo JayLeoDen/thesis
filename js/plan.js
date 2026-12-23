@@ -32,7 +32,7 @@ function razvrstajGradivo(jedinice) {
         var kljuc = recenica.toLocaleLowerCase('hr').replace(/^\d+[.)]\s*/, '');
         if (vidjeno.has(kljuc)) return;
         vidjeno.add(kljuc);
-        var pocetak = tekst.indexOf(red);
+        var pocetak = tekst.indexOf(recenica);
         pitanja.push({
           izvor: jedinica.izvor,
           tekst: recenica.slice(0, 750),

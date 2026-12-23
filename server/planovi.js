@@ -4,6 +4,10 @@ import { baza } from './baza.js';
 import { traziPrijavu, ucitajKorisnika } from './racun.js';
 
 var planovi = Router({ mergeParams: true });
+var RAZMACI = [1, 3, 7, 14];
+
+function danaOdSada(dana) { return new Date(Date.now() + dana * 24 * 60 * 60 * 1000); }
+function valjaneSekunde(sekunde) { return Number.isInteger(sekunde) && sekunde >= 0 && sekunde <= 86400; }
 
 function tekst(vrijednost, duljina) {
   return typeof vrijednost === 'string' && vrijednost.trim() && vrijednost.length <= duljina;
@@ -43,7 +47,7 @@ planovi.param('id', function (req, res, dalje, id) {
 planovi.get('/', async function (req, res) {
   var redovi = await baza.query(
     `SELECT p.id, p.naziv, p.nacin, p.cilj, p.minute, p.razlog, p.stvoren,
-      k.redni_broj, k.izvor, k.uputa, k.tekst, k.dovrsen
+      p.sekunde, k.redni_broj, k.izvor, k.uputa, k.tekst, k.dovrsen, k.faza, k.ponovi_od
      FROM plan_ucenja_planovi p JOIN plan_ucenja_koraci k ON k.plan_id = p.id
      WHERE p.korisnik_id = ?
      ORDER BY p.stvoren DESC, p.id, k.redni_broj`,
@@ -54,20 +58,27 @@ planovi.get('/', async function (req, res) {
     if (!rezultat.has(red.id)) {
       rezultat.set(red.id, {
         id: red.id, naziv: red.naziv, mod: red.nacin, cilj: red.cilj, minute: red.minute,
-        razlog: red.razlog, stvoren: red.stvoren, zadaci: [], dovrseni: []
+        razlog: red.razlog, stvoren: red.stvoren, sekunde: red.sekunde, zadaci: [], dovrseni: [], ponavljanja: []
       });
     }
     var plan = rezultat.get(red.id);
     plan.zadaci.push({ izvor: red.izvor, uputa: red.uputa, tekst: red.tekst });
     if (red.dovrsen) plan.dovrseni.push(red.redni_broj);
+    if (red.ponovi_od) plan.ponavljanja.push({ indeks: red.redni_broj, ponoviOd: red.ponovi_od });
   });
   res.json(Array.from(rezultat.values()));
 });
 
-async function upisiKorake(veza, id, plan) {
-  await veza.batch('INSERT INTO plan_ucenja_koraci (plan_id, redni_broj, izvor, uputa, tekst, dovrsen) VALUES (?, ?, ?, ?, ?, ?)',
+async function upisiKorake(veza, id, plan, stari) {
+  await veza.batch('INSERT INTO plan_ucenja_koraci (plan_id, redni_broj, izvor, uputa, tekst, dovrsen, faza, ponovi_od) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     plan.zadaci.map(function (zadatak, i) {
-      return [id, i, zadatak.izvor, zadatak.uputa, zadatak.tekst, plan.dovrseni.includes(i) ? 1 : 0];
+      var dovrsen = plan.dovrseni.includes(i);
+      var raniji = (stari || []).find(function (red) {
+        return red.dovrsen && red.uputa === zadatak.uputa && red.tekst === zadatak.tekst;
+      });
+      var faza = dovrsen && raniji ? raniji.faza : 0;
+      var ponoviOd = !dovrsen ? null : raniji ? raniji.ponovi_od : danaOdSada(RAZMACI[0]);
+      return [id, i, zadatak.izvor, zadatak.uputa, zadatak.tekst, dovrsen ? 1 : 0, faza, ponoviOd];
     })
   );
 }
@@ -81,8 +92,8 @@ planovi.put('/:id', async function (req, res) {
   try {
     await veza.beginTransaction();
     await veza.query(
-      'INSERT INTO plan_ucenja_planovi (id, korisnik_id, naziv, nacin, cilj, minute, razlog, stvoren) VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))',
-      [id, req.vlasnikPlana, plan.naziv, plan.mod, plan.cilj, plan.minute, plan.razlog]
+      'INSERT INTO plan_ucenja_planovi (id, korisnik_id, naziv, nacin, cilj, minute, razlog, sekunde, stvoren) VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))',
+      [id, req.vlasnikPlana, plan.naziv, plan.mod, plan.cilj, plan.minute, plan.razlog, valjaneSekunde(plan.sekunde) ? plan.sekunde : 0]
     );
     await upisiKorake(veza, id, plan);
     await veza.commit();
@@ -120,8 +131,9 @@ planovi.patch('/:id', async function (req, res) {
       'UPDATE plan_ucenja_planovi SET naziv = ?, nacin = ?, cilj = ?, minute = ?, razlog = ? WHERE id = ?',
       [plan.naziv, plan.mod, plan.cilj, plan.minute, plan.razlog, id]
     );
+    var stari = await veza.query('SELECT uputa, tekst, dovrsen, faza, ponovi_od FROM plan_ucenja_koraci WHERE plan_id = ?', [id]);
     await veza.query('DELETE FROM plan_ucenja_koraci WHERE plan_id = ?', [id]);
-    await upisiKorake(veza, id, plan);
+    await upisiKorake(veza, id, plan, stari);
     await veza.commit();
     res.sendStatus(204);
   } catch (greska) {
@@ -135,11 +147,43 @@ planovi.patch('/:id', async function (req, res) {
 planovi.patch('/:id/koraci/:indeks', async function (req, res) {
   if (!/^[0-9]$/.test(req.params.indeks)) return res.status(400).json({ kod: 'neispravan-korak' });
 
-  var parametri = [req.params.id, Number(req.params.indeks), req.vlasnikPlana];
+  var parametri = [danaOdSada(RAZMACI[0]), req.params.id, Number(req.params.indeks), req.vlasnikPlana];
   var rezultat = await baza.query(
     `UPDATE plan_ucenja_koraci k JOIN plan_ucenja_planovi p ON p.id = k.plan_id
-     SET k.dovrsen = 1 WHERE p.id = ? AND k.redni_broj = ? AND p.korisnik_id = ?`,
+     SET k.ponovi_od = IF(k.dovrsen = 1, k.ponovi_od, ?), k.dovrsen = 1 WHERE p.id = ? AND k.redni_broj = ? AND p.korisnik_id = ?`,
     parametri
+  );
+  if (!rezultat.affectedRows) return res.status(404).json({ kod: 'plan-nije-pronadjen' });
+  res.sendStatus(204);
+});
+
+planovi.post('/:id/koraci/:indeks/ponavljanje', async function (req, res) {
+  var zapamceno = req.body?.zapamceno;
+  if (!/^[0-9]$/.test(req.params.indeks) || typeof zapamceno !== 'boolean') {
+    return res.status(400).json({ kod: 'neispravan-korak' });
+  }
+  var kljuc = [req.params.id, Number(req.params.indeks), req.vlasnikPlana];
+  var redovi = await baza.query(
+    `SELECT k.faza, k.ponovi_od FROM plan_ucenja_koraci k JOIN plan_ucenja_planovi p ON p.id = k.plan_id
+     WHERE p.id = ? AND k.redni_broj = ? AND p.korisnik_id = ? AND k.ponovi_od <= UTC_TIMESTAMP()`,
+    kljuc
+  );
+  if (!redovi.length) return res.status(409).json({ kod: 'nije-na-redu' });
+  var faza = zapamceno ? redovi[0].faza + 1 : 0;
+  var zapis = await baza.query(
+    'UPDATE plan_ucenja_koraci SET faza = ?, ponovi_od = ? WHERE plan_id = ? AND redni_broj = ? AND faza = ? AND ponovi_od = ?',
+    [faza, faza < RAZMACI.length ? danaOdSada(RAZMACI[faza]) : null, kljuc[0], kljuc[1], redovi[0].faza, redovi[0].ponovi_od]
+  );
+  if (!zapis.affectedRows) return res.status(409).json({ kod: 'nije-na-redu' });
+  res.sendStatus(204);
+});
+
+planovi.post('/:id/vrijeme', async function (req, res) {
+  var sekunde = req.body?.sekunde;
+  if (!valjaneSekunde(sekunde) || sekunde < 1 || sekunde > 3600) return res.status(400).json({ kod: 'neispravno-vrijeme' });
+  var rezultat = await baza.query(
+    'UPDATE plan_ucenja_planovi SET sekunde = sekunde + ? WHERE id = ? AND korisnik_id = ?',
+    [sekunde, req.params.id, req.vlasnikPlana]
   );
   if (!rezultat.affectedRows) return res.status(404).json({ kod: 'plan-nije-pronadjen' });
   res.sendStatus(204);

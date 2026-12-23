@@ -87,9 +87,22 @@ function elementi(element, prostor, naziv) {
   return Array.from(element.getElementsByTagNameNS(prostor, naziv));
 }
 
+function uZamjenskomSadrzaju(element) {
+  for (var roditelj = element.parentNode; roditelj; roditelj = roditelj.parentNode) {
+    if (roditelj.localName === 'Fallback') return true;
+  }
+  return false;
+}
+
+function pripadaOdlomku(element, odlomak) {
+  var roditelj = element.parentNode;
+  while (roditelj && roditelj.localName !== 'p') roditelj = roditelj.parentNode;
+  return roditelj === odlomak;
+}
+
 function tekstOdlomka(odlomak, prostor) {
   return elementi(odlomak, prostor, '*').filter(function (el) {
-    return ['t', 'br', 'cr', 'tab'].includes(el.localName);
+    return ['t', 'br', 'cr', 'tab'].includes(el.localName) && pripadaOdlomku(el, odlomak) && !uZamjenskomSadrzaju(el);
   }).map(function (el) {
     if (el.localName === 't') return el.textContent;
     return el.localName === 'tab' ? ' ' : '\n';
@@ -134,11 +147,29 @@ async function ucitajOffice(datoteka, nastavak) {
 
 async function procitajWord(unosi) {
   var xml = await ucitajXml(unosi.get('word/document.xml'));
-  var jedinice = [];
-  elementi(xml, WORD, 'p').forEach(function (odlomak, i) {
-    dodajJedinicu(jedinice, 'Odlomak ' + (i + 1), tekstOdlomka(odlomak, WORD));
+  var odlomci = [];
+  elementi(xml, WORD, 'p').forEach(function (odlomak) {
+    if (uZamjenskomSadrzaju(odlomak)) return;
+    dodajJedinicu(odlomci, odlomci.length + 1, tekstOdlomka(odlomak, WORD));
   });
-  return jedinice;
+  return spojiOdlomke(odlomci);
+}
+
+function spojiOdlomke(odlomci) {
+  var cjeline = [];
+  odlomci.forEach(function (odlomak) {
+    var zadnja = cjeline.at(-1);
+    if (zadnja && zadnja.tekst.length + odlomak.tekst.length < 600) {
+      zadnja.tekst += '\n' + odlomak.tekst;
+      zadnja.do = odlomak.izvor;
+    } else {
+      cjeline.push({ od: odlomak.izvor, do: odlomak.izvor, tekst: odlomak.tekst });
+    }
+  });
+  return cjeline.map(function (cjelina) {
+    var izvor = cjelina.od === cjelina.do ? 'Odlomak ' + cjelina.od : 'Odlomci ' + cjelina.od + '–' + cjelina.do;
+    return { izvor: izvor, tekst: cjelina.tekst };
+  });
 }
 
 async function procitajPrezentaciju(unosi) {

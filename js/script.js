@@ -1,6 +1,8 @@
 import { MODOVI, CILJEVI, izradiPlan } from './plan.js';
 import * as baza from './baza.js';
 import { postaviAdministratora } from './admin.js';
+import { naRedu, sljedeciKorak, ukloniKorak } from './ponavljanje.js';
+import { postaviMjerac } from './mjerac.js';
 
 var el = {};
 document.querySelectorAll('[id]').forEach(function (element) { el[element.id] = element; });
@@ -18,6 +20,15 @@ var citaDokument = false;
 var pokusaj = 0;
 var tokenObnove = /^#obnova=([a-f0-9]{64})$/.exec(location.hash)?.[1];
 if (tokenObnove) history.replaceState(null, '', location.pathname + location.search);
+var mjerac = postaviMjerac({ vrijeme: el['mjerac-vrijeme'], gumb: el['mjerac-gumb'] }, function (plan, sekunde) {
+  plan.sekunde = (plan.sekunde || 0) + sekunde;
+  prikaziUkupno(plan);
+  if (plan.id && korisnik) {
+    baza.dodajVrijeme(korisnik.id, plan.id, sekunde).then(function () { pracenje?.ucitaj(true); }).catch(function () {
+      el['plan-poruka'].textContent = 'Vrijeme učenja nije spremljeno.';
+    });
+  }
+});
 var datum = new Intl.DateTimeFormat('hr-HR', { dateStyle: 'medium' });
 
 var nacin = new URLSearchParams(location.search).get('mod');
@@ -48,19 +59,20 @@ function ukupanNapredak(plan) {
   return plan.zadaci.filter(function (_, i) { return plan.dovrseni.includes(i); }).length;
 }
 
-function prviNedovrseni(plan, od) {
-  for (var i = 0; i < plan.zadaci.length; i++) {
-    var indeks = (od + i) % plan.zadaci.length;
-    if (!plan.dovrseni.includes(indeks)) return indeks;
-  }
-  return -1;
+function minute(sekunde) { return sekunde < 60 ? 'manje od 1 min' : Math.round(sekunde / 60) + ' min'; }
+function prikaziUkupno(plan) { el['ucenje-ukupno'].textContent = plan.sekunde ? 'Učio si ' + minute(plan.sekunde) : ''; }
+function porukaZavrsetka(plan) {
+  var iduce = (plan.ponavljanja || []).map(function (zapis) { return Date.parse(zapis.ponoviOd); }).sort(function (a, b) { return a - b; })[0];
+  return 'Dovršio si sve korake ovog plana.' + (iduce > Date.now() ? ' Sljedeće ponavljanje: ' + datum.format(iduce) : '');
 }
 
 function postaviPlan(plan, id, prebaciFokus) {
   aktivniPlan = plan;
   spremljenId = id;
   nacrtId = null;
-  aktivniKorak = plan ? prviNedovrseni(plan, 0) : -1;
+  aktivniKorak = plan ? sljedeciKorak(plan, 0) : -1;
+  el['uredi-obrazac'].hidden = true;
+  mjerac.postavi(plan);
   el['plan-poruka'].textContent = '';
   prikaziPlan();
   if (prebaciFokus) el['plan-naslov'].focus();
@@ -84,6 +96,14 @@ function prikaziPlan() {
   el['napredak-tekst'].textContent = gotovo + ' / ' + plan.zadaci.length;
   el.korak.hidden = !zadatak;
   el['plan-zavrsen'].hidden = gotovo !== plan.zadaci.length;
+  el['plan-zavrsen'].textContent = porukaZavrsetka(plan);
+  prikaziUkupno(plan);
+  var ponavljanje = Boolean(spremljenId) && naRedu(plan, aktivniKorak);
+  el.dovrsi.hidden = el.preskoci.hidden = ponavljanje;
+  el.sjecam.hidden = el['ne-sjecam'].hidden = !ponavljanje;
+  el.sjecam.disabled = el['ne-sjecam'].disabled = cekaSpremanje || citaDokument;
+  el.uredivanje.hidden = Boolean(spremljenId) || cekaSpremanje;
+  el['ukloni-korak'].disabled = plan.zadaci.length < 2;
   el.spremi.hidden = Boolean(spremljenId);
   el.spremi.textContent = korisnik ? 'Spremi plan' : 'Prijavi se za spremanje';
   el.spremi.disabled = !bazaSpremna || cekaSpremanje || citaDokument;
@@ -93,7 +113,7 @@ function prikaziPlan() {
   el.redoslijed.replaceChildren();
 
   if (zadatak) {
-    el.izvor.textContent = 'Korak ' + (aktivniKorak + 1) + ' · ' + zadatak.izvor;
+    el.izvor.textContent = (ponavljanje ? 'Ponavljanje · ' : '') + 'Korak ' + (aktivniKorak + 1) + ' · ' + zadatak.izvor;
     el.uputa.textContent = zadatak.uputa;
     el.tekst.textContent = zadatak.tekst;
     el.isjecak.hidden = zadatak.tekst === zadatak.uputa;
@@ -115,6 +135,7 @@ function prikaziPlan() {
 function prikaziKorak(indeks, fokus) {
   aktivniKorak = indeks;
   el.isjecak.open = false;
+  el['uredi-obrazac'].hidden = true;
   prikaziPlan();
   if (fokus !== false) (indeks >= 0 ? el.uputa : el['plan-naslov']).focus();
 }
@@ -155,7 +176,49 @@ el.postavke.addEventListener('submit', async function (dogadjaj) {
 });
 
 el.preskoci.addEventListener('click', function () {
-  prikaziKorak(prviNedovrseni(aktivniPlan, (aktivniKorak + 1) % aktivniPlan.zadaci.length));
+  prikaziKorak(sljedeciKorak(aktivniPlan, (aktivniKorak + 1) % aktivniPlan.zadaci.length));
+});
+
+async function ocijeni(zapamceno) {
+  if (cekaSpremanje || !korisnik || !spremljenId) return;
+  var korisnikId = korisnik.id;
+  var id = spremljenId;
+  var indeks = aktivniKorak;
+  stanjeSpremanja(true, 'Spremam ponavljanje…');
+  try {
+    await baza.ponovi(korisnikId, id, indeks, zapamceno);
+  } catch (greska) {
+    if (korisnik?.id === korisnikId) stanjeSpremanja(false, 'Ponavljanje nije spremljeno. Pokušaj ponovno.');
+    pracenje?.ucitaj(true);
+    return;
+  }
+  if (korisnik?.id !== korisnikId || spremljenId !== id) return;
+  aktivniPlan.ponavljanja = aktivniPlan.ponavljanja.filter(function (zapis) { return zapis.indeks !== indeks; });
+  stanjeSpremanja(false, zapamceno ? 'Ponavljanje je spremljeno.' : 'Korak se vraća sutra.');
+  prikaziKorak(sljedeciKorak(aktivniPlan, (indeks + 1) % aktivniPlan.zadaci.length));
+  pracenje?.ucitaj(true);
+}
+el.sjecam.addEventListener('click', function () { ocijeni(true); });
+el['ne-sjecam'].addEventListener('click', function () { ocijeni(false); });
+
+el.uredi.addEventListener('click', function () {
+  el['uredi-tekst'].value = aktivniPlan.zadaci[aktivniKorak].uputa;
+  el['uredi-obrazac'].hidden = false;
+  el['uredi-tekst'].focus();
+});
+el['uredi-odustani'].addEventListener('click', function () { el['uredi-obrazac'].hidden = true; });
+el['uredi-obrazac'].addEventListener('submit', function (dogadjaj) {
+  dogadjaj.preventDefault();
+  var uputa = el['uredi-tekst'].value.trim();
+  if (!uputa || spremljenId || cekaSpremanje) return;
+  aktivniPlan.zadaci[aktivniKorak].uputa = uputa;
+  nacrtId = null;
+  prikaziKorak(aktivniKorak);
+});
+el['ukloni-korak'].addEventListener('click', function () {
+  if (spremljenId || cekaSpremanje || !ukloniKorak(aktivniPlan, aktivniKorak)) return;
+  nacrtId = null;
+  prikaziKorak(sljedeciKorak(aktivniPlan, aktivniKorak % aktivniPlan.zadaci.length));
 });
 
 function stanjeSpremanja(sprema, poruka) {
@@ -188,7 +251,7 @@ el.dovrsi.addEventListener('click', async function () {
   var trenutni = id ? aktivniPlan : plan;
   if (!trenutni || spremljenId !== id) return;
   if (!trenutni.dovrseni.includes(indeks)) trenutni.dovrseni.push(indeks);
-  prikaziKorak(prviNedovrseni(trenutni, (indeks + 1) % trenutni.zadaci.length));
+  prikaziKorak(sljedeciKorak(trenutni, (indeks + 1) % trenutni.zadaci.length));
 });
 
 el.spremi.addEventListener('click', async function () {
@@ -202,9 +265,14 @@ el.spremi.addEventListener('click', async function () {
   var id = nacrtId;
   stanjeSpremanja(true, 'Spremam plan…');
   try {
+    mjerac.zaustavi();
+    var poslano = aktivniPlan.sekunde || 0;
     await baza.spremi(korisnikId, id, aktivniPlan);
     if (korisnik?.id !== korisnikId) return;
     spremljenId = id;
+    aktivniPlan.id = id;
+    el['uredi-obrazac'].hidden = true;
+    if (aktivniPlan.sekunde > poslano) await baza.dodajVrijeme(korisnikId, id, aktivniPlan.sekunde - poslano);
     stanjeSpremanja(false, 'Plan je spremljen na račun.');
     pracenje?.ucitaj(true);
   } catch (greska) {
@@ -221,6 +289,8 @@ function prikaziPovijest() {
     var akcije = document.createElement('div');
     naziv.textContent = plan.naziv;
     opis.textContent = MODOVI[plan.mod].naziv + ' · ' + ukupanNapredak(plan) + '/' + plan.zadaci.length + ' dovršeno'
+      + (plan.sekunde ? ' · ' + minute(plan.sekunde) : '')
+      + (plan.zadaci.some(function (_, i) { return naRedu(plan, i); }) ? ' · vrijeme je za ponavljanje' : '')
       + (plan.stvoren && Number.isFinite(Date.parse(plan.stvoren)) ? ' · ' + datum.format(new Date(plan.stvoren)) : '');
     akcije.className = 'akcije';
     var nastavi = gumb('Otvori', 'sporedni', function () {
@@ -317,9 +387,11 @@ function promijeniKorisnika(noviKorisnik) {
     var odabrani = spremljeni.find(function (plan) { return plan.id === spremljenId; });
     if (odabrani && !cekaSpremanje) {
       aktivniPlan = odabrani;
-      if (aktivniKorak < 0 || aktivniKorak >= odabrani.zadaci.length || odabrani.dovrseni.includes(aktivniKorak)) {
+      mjerac.osvjezi(odabrani);
+      if (aktivniKorak < 0 || aktivniKorak >= odabrani.zadaci.length
+          || (odabrani.dovrseni.includes(aktivniKorak) && !naRedu(odabrani, aktivniKorak))) {
         var pocetak = aktivniKorak >= 0 && aktivniKorak < odabrani.zadaci.length ? aktivniKorak : 0;
-        prikaziKorak(prviNedovrseni(odabrani, pocetak), false);
+        prikaziKorak(sljedeciKorak(odabrani, pocetak), false);
       } else {
         prikaziPlan();
       }

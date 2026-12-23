@@ -1,4 +1,5 @@
 import express from 'express';
+import helmet from 'helmet';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { baza } from './baza.js';
@@ -13,6 +14,17 @@ var port = Number(process.env.PORT || (razvoj ? 5173 : 3000));
 
 app.disable('x-powered-by');
 if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+
+app.use(helmet({
+  contentSecurityPolicy: razvoj ? false : {
+    directives: {
+      styleSrc: ["'self'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+      workerSrc: ["'self'", 'blob:'],
+      upgradeInsecureRequests: null
+    }
+  }
+}));
 
 app.use('/api', function (req, res, dalje) {
   res.set('Cache-Control', 'no-store');

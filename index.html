@@ -81,6 +81,11 @@
             <progress id="napredak" value="0" max="1" aria-label="Dovršeni koraci"></progress>
             <span id="napredak-tekst"></span>
           </div>
+          <div class="mjerac">
+            <span id="mjerac-vrijeme" role="timer"></span>
+            <button type="button" class="sporedni" id="mjerac-gumb">Pokreni mjerač</button>
+            <span id="ucenje-ukupno"></span>
+          </div>
           <div id="korak">
             <p class="izvor" id="izvor"></p>
             <h3 id="uputa" tabindex="-1"></h3>
@@ -92,9 +97,22 @@
             <div class="akcije">
               <button type="button" class="gumb" id="dovrsi">Označi kao dovršeno</button>
               <button type="button" class="sporedni" id="preskoci">Vrati se kasnije</button>
+              <button type="button" class="gumb" id="sjecam" hidden>Sjećam se</button>
+              <button type="button" class="sporedni" id="ne-sjecam" hidden>Ne sjećam se</button>
             </div>
+            <div class="akcije" id="uredivanje">
+              <button type="button" class="tekst-gumb" id="uredi">Uredi uputu</button>
+              <button type="button" class="tekst-gumb" id="ukloni-korak">Ukloni korak</button>
+            </div>
+            <form id="uredi-obrazac" hidden>
+              <label>Uputa<textarea id="uredi-tekst" maxlength="750" required></textarea></label>
+              <div class="akcije">
+                <button type="submit" class="gumb">Primijeni</button>
+                <button type="button" class="sporedni" id="uredi-odustani">Odustani</button>
+              </div>
+            </form>
           </div>
-          <p id="plan-zavrsen" hidden>Dovršio si sve korake ovog plana.</p>
+          <p id="plan-zavrsen" hidden></p>
           <ol id="redoslijed" class="redoslijed" aria-label="Koraci u planu"></ol>
           <button type="button" id="spremi" class="sporedni">Spremi plan</button>
         </div>
